@@ -27,6 +27,59 @@ Bring-up configs, XNU patches, EDK2 UEFI board support, storage driver patches, 
 - Upstream checkouts of [UniXNU](https://github.com/UniXNU/UniXNU), `uefi-merlinx` (Mu/EDK2), and [NativeEmmc](https://github.com/Dracen-W/NativeEmmc)
 - Your own iOS 16.7.16 (`20H392`) IPSW and Linux host with Nix (`shell.nix`)
 
+## Build & Installation Guide
+
+### 1. Download Prebuilt UEFI & Device Trees (Optional)
+
+To skip compiling Project Mu / EDK2 UEFI from scratch, download `Mu-onyx-ram.bin`, `Mu-onyx-boot.img`, `BootShim.bin`, `onyx.dtb`, and `onyx.adt` from **[Releases (`v0.1.0`)](https://github.com/frost-1256/onyx-unixnu/releases/latest)** and place them in `out/`.
+
+### 2. Apply Patches to Upstream Sources
+
+```bash
+git clone https://github.com/frost-1256/onyx-unixnu.git
+cd onyx-unixnu
+
+# Clone upstream UniXNU and NativeEmmc, then apply onyx patches
+git clone --recursive https://github.com/UniXNU/UniXNU.git
+git clone https://github.com/Dracen-W/NativeEmmc.git
+
+git -C NativeEmmc apply ../patches/NativeEmmc.patch
+git -C UniXNU apply ../patches/UniXNU-root.patch
+git -C UniXNU/drivers/ArmCpu     apply ../../../patches/UniXNU-drivers-ArmCpu.patch
+git -C UniXNU/drivers/DarwinBoot apply ../../../patches/UniXNU-drivers-DarwinBoot.patch
+git -C UniXNU/drivers/RamBlock   apply ../../../patches/UniXNU-drivers-RamBlock.patch
+cp -a unixnu-profiles/ios-16.7.16-20H392 UniXNU/profiles/os/
+```
+
+*(If rebuilding UEFI from `uefi-merlinx`, copy `uefi-onyx-overlay/*` into your `uefi-merlinx` checkout, apply `patches/uefi-onyx.patch`, and run `./build-onyx.sh`.)*
+
+### 3. Build Prelinked XNU Kernel & iOS 16.7.16 microSD Images
+
+Enter the Nix environment (`nix-shell shell.nix`), set up the Darwin/LLVM toolchain, and build the prelinked kernel + rootfs/userdata images using your iOS 16.7.16 (`20H392`) IPSW:
+
+```bash
+nix-shell shell.nix --run "python3 scripts/setup-nix-toolchain.py"
+nix-shell shell.nix --run "./scripts/build-onyx-prelink.sh /path/to/iPhone_5.5_P3_16.7.16_20H392_Restore.ipsw"
+nix-shell shell.nix --run "./scripts/build-onyx-sdcard.sh"
+```
+
+### 4. Flash to microSD & Boot via U-Boot Fastboot
+
+1. Insert a **32 GB+ microSD card** into your Fire HD 8 and boot into U-Boot fastboot (`18d1:4ee0`).
+2. Flash the boot/rootfs partitions onto microSD (`mmc 1` only — internal eMMC untouched):
+   ```bash
+   ./scripts/flash-onyx-sd-fastboot.sh
+   ```
+3. RAM-boot Project Mu UEFI (`Mu-onyx-ram.bin` + `onyx.dtb`) from U-Boot fastboot to launch DarwinBoot -> iOS 16.7.16:
+   ```bash
+   fastboot stage out/Mu-onyx-ram.bin
+   fastboot oem run:"cp.b 0x60400000 0x41000000 $(printf 0x%x $(stat -c%s out/Mu-onyx-ram.bin))"
+   fastboot stage out/onyx.dtb
+   fastboot oem run:"cp.b 0x60400000 0x41800000 $(printf 0x%x $(stat -c%s out/onyx.dtb))"
+   fastboot oem run:"setenv fdt_high 0xffffffffffffffff"
+   fastboot oem run:"booti 0x41000000 - 0x41800000"
+   ```
+
 ## Related Projects
 
 - [`onyx-linux`](https://github.com/frost-1256/onyx-linux) — Mainline Linux / postmarketOS for Amazon Fire HD 8 (2020 / `onyx`)
