@@ -23,7 +23,7 @@ Bring-up configs, XNU patches, EDK2 UEFI board support, storage driver patches, 
 
 ## Prerequisites
 
-- Unlocked Amazon Fire HD 8 (2020 / `onyx`) running mainline U-Boot with microSD fastboot support
+- Unlocked Amazon Fire HD 8 (2020 / `onyx`) running **[mainline U-Boot for `onyx`](https://github.com/frost-1256/onyx-linux/tree/mainline-7.4/uboot)** (`2027.01-rc4-onyx` with microSD fastboot support)
 - Upstream checkouts of [UniXNU](https://github.com/UniXNU/UniXNU), `uefi-merlinx` (Mu/EDK2), and [NativeEmmc](https://github.com/Dracen-W/NativeEmmc)
 - Your own iOS 16.7.16 (`20H392`) IPSW and Linux host with Nix (`shell.nix`)
 
