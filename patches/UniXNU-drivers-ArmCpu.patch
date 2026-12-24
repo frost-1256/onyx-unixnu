@@ -1,0 +1,18 @@
+diff --git a/ArmCpu.cpp b/ArmCpu.cpp
+index 3f78b2d..67d04a5 100644
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -452,6 +452,13 @@ static uint64_t spiSelectAffinity (uint32_t rrIndex, uint32_t *targetMaskOut)
+     }
+   }
+   if (count >= 2) { --count; }
++  if (count == 0) {
++    // Homogeneous SoCs (e.g. 4x Cortex-A53 MT8168) report no P-cores: spread SPIs across non-boot online cores.
++    for (uint32_t c = 0; c < ARMCPU_SMP_SLOTS; c++) {
++      if (c == gBootLogicalId || (online & (1U << c)) == 0) { continue; }
++      targets[count++] = c;
++    }
++  }
+   if (count == 0) {
+     if (targetMaskOut != nullptr) { *targetMaskOut = 1U << (gBootLogicalId & ARMCPU_SMP_SLOT_MASK); }
+     return gBootAffinity;

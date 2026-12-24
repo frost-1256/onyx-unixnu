@@ -1,0 +1,18 @@
+diff --git a/drivers/ArmCpu b/drivers/ArmCpu
+--- a/drivers/ArmCpu
++++ b/drivers/ArmCpu
+@@ -1 +1 @@
+-Subproject commit 13a27d44b1693cfe9073af6ab6264f8a307eccf7
++Subproject commit 13a27d44b1693cfe9073af6ab6264f8a307eccf7-dirty
+diff --git a/drivers/DarwinBoot b/drivers/DarwinBoot
+--- a/drivers/DarwinBoot
++++ b/drivers/DarwinBoot
+@@ -1 +1 @@
+-Subproject commit 28bf7aead2e1aa5db8433c58db5d3c9bad8bc71d
++Subproject commit 28bf7aead2e1aa5db8433c58db5d3c9bad8bc71d-dirty
+diff --git a/drivers/RamBlock b/drivers/RamBlock
+--- a/drivers/RamBlock
++++ b/drivers/RamBlock
+@@ -1 +1 @@
+-Subproject commit 847e7207056bd9d2b93543b43cc272fdf6ebf57d
++Subproject commit 847e7207056bd9d2b93543b43cc272fdf6ebf57d-dirty

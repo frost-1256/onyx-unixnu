@@ -1,0 +1,5 @@
+mt8168-emmc-personality.patch
+mt8168-mali-personality.patch
+mt8168-workqueue-parallelism.patch
+mt8168-smp-flush-ttep.patch
+mt8168-smp-el2-drop.patch

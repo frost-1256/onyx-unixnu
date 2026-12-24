@@ -1,0 +1,189 @@
+schema_version = 2
+
+# Board description of the Amazon Fire HD 8 (2020, onyx / KFONWI, MediaTek MT8168),
+# read by the UniXNU build driver.
+
+[board]
+name = "onyx"
+soc = "MT8168"
+soc_source = "mt8168"
+description = "Amazon Fire HD 8 (2020)"
+kit = "onyx"
+os_profile = "ios-16.7.16-20H392"
+
+[components]
+include = ["ArmCpu", "ArmDTPlatform", "SoftwareAES", "AppleKeyStoreState", "NativeEmmc", "RamBlock", "DarwinBoot", "XnuPrelink", "MaliG52", "GopFramebuffer"]
+
+# Target OS: iPhone10,6 (d221ap) iOS 16.7.16 (20H392) - last non-PAC arm64 release.
+[ipsw]
+url = "https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77006/1158E502-D76D-4226-AA06-ED5E30CD1111/iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw"
+product = "iPhone10,6"
+version = "16.7.16"
+build = "20H392"
+device_class = "d221ap"
+chip_id = 0x8015
+board_id = 14
+fetch = ["KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustCache"]
+
+[ipsw.sha256]
+"087-86698-044.dmg" = "80f426d5b8fca8552f95be427434f1911dbb4c2c6d28aad94f2426ddd0c92483"
+"087-86593-047.dmg" = "9cd738f3b0169055549df84ad6d8d13e50a2da39af618ce0522ca4e06df86849"
+
+[kernel]
+defconfig = "onyx_defconfig"
+config_fragments = ["soc:configs/mt8168.config"]
+config_overrides = ["device:configs/onyx-iOS16.7.config"]
+patch_series = ["os:patches/xnu/series", "soc:patches/xnu/series"]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "build-arm-driver.py ArmDTPlatform",
+  "build-arm-driver.py ArmCpu",
+  "build-arm-driver.py NativeAES",
+  "build-arm-driver.py AppleKeyStoreState",
+  "build-arm-driver.py RamBlock",
+  "build-native-aes-bindings.py",
+  "build-libpthread-kernel.py",
+]
+
+[kernel.prelink]
+kernel = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped"
+kernelcache_sha256 = "2ec297bac95bcba01046fd0148e97e7e5885c05a6c18827f39f534ba375c1221"
+slide = "-0x1000000"
+early_security_init = "com.apple.driver.AppleMobileFileIntegrity=0xfffffff005704320"
+roots = [
+  "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib",
+  "com.apple.driver.AppleARMPlatform",
+  "com.apple.driver.AppleEffaceableStorage",
+  "com.apple.driver.AppleMobileFileIntegrity",
+  "com.apple.driver.ApplePMGR",
+  "com.apple.filesystems.apfs",
+  "com.apple.iokit.CoreAnalyticsFamily",
+  "com.apple.iokit.IOCryptoAcceleratorFamily",
+  "com.apple.iokit.IOGPUFamily",
+  "com.apple.iokit.IOMobileGraphicsFamily",
+  "com.apple.iokit.IOReportFamily",
+  "com.apple.iokit.IOStorageFamily",
+  "com.apple.iokit.IOSurface",
+  "com.apple.kec.corecrypto",
+  "com.apple.kext.AppleMatch",
+  "com.apple.kext.CoreTrust",
+  "com.apple.security.AppleImage4",
+  "com.apple.security.sandbox",
+  "com.apple.iokit.IOHIDFamily",
+]
+
+[device_tree]
+source = "device:dts/onyx.dts"
+include_dirs = ["soc:dts"]
+
+[package]
+unixnu = "."
+boot_partition_bytes = 33554432
+
+[package.defconfig]
+"ios-16.7.16-20H392" = "onyx_defconfig"
+
+[payload]
+volume = "ONYX"
+size_mib = 30
+loader = "firmware"
+title = "UniXNU (onyx)"
+dram_size = "0x80000000"
+panic_screen = true
+timeout = 3
+kernel_args = [
+  "-v",
+  "serial=3",
+  "debug=0x14e",
+  "-no_slto_panic",
+  "validation_disables=0x10",
+  "dk=0",
+  "sheng-pmgr=2",
+  "sheng-aks=1",
+  "native-emmc-root=1",
+  "offline-mobile-graphics-load=1",
+  "offline-mobile-graphics-client=1",
+  "offline-legacy-register=1",
+  "offline-legacy-gop=1",
+  "offline-legacy-unit-scale=2",
+  "offline-legacy-pm=1",
+  "offline-legacy-phase=4",
+  "offline-legacy-transfer=1",
+  "offline-legacy-validate=1",
+  "offline-legacy-cpu-present=1",
+  "vsync=60",
+  "vsync-fixed=1",
+  "gpu-purge=0",
+  "sheng-no-lc=1",
+  "launchd_unsecure_cache=1",
+  "ignition_level=1",
+  "wdt=-1",
+  "smp=1",
+  "armcpu-edge=1",
+  "armcpu-self-ipi=1",
+  "wdt_test=no_user_checkin",
+  "jfloor=128",
+  "cs-lazy=1",
+]
+text_fixups = []
+trust_cache_sha256 = [
+  "63e01c03b31e1532a5581a24865490673f0b5c297b0199fe0095637c6100ef4b",
+  "9cc478fe3525e2683b5b9ea1eea0851eaebebdab21d206556233400e59d2e361",
+]
+
+[payload.adt]
+tool = "scripts/make-onyx-adt.py"
+# 1.5 GiB contiguous window inside onyx's 0x54630000..0xB4E00000 hole-free DRAM block
+owned_memory_size = "0x60000000"
+owned_memory_excluded_ranges = 16
+cpu_regs = "0,1,2,3"
+psci_method = "smc"
+packed_data_ramdisk = true
+ipad_identity = false
+iphone_identity = true
+chip_id = "0x8015"
+root_match_volume_uuid = "DADD93F8-DBBF-4B17-A1DF-0F11E64172F7"
+
+# NOTE: mmcblk0p19 (userdata) currently holds pmOS Linux on this tablet.
+# Keep non-destructive RAM boot or redirect to microSD / spare partition during bring-up.
+[userdata]
+first_lba = 8178688
+last_lba = 61071326
+lba_bytes = 512
+windows = [
+  { name = "OS", component = "OS" },
+  { name = "SystemOS", component = "Cryptex1,SystemOS", optional = true },
+]
+
+[firmware]
+config = "onyx"
+dsc = "Platforms/Amazon/onyxPkg/onyx.dsc"
+fd = "Build/onyxPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+submodules = [
+  "Common/Mu",
+  "Common/Mu_OEM_Sample",
+  "Mu_Basecore",
+  "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl",
+]
+patches = [
+  "patches/0001-merlinx-custom-boot-menu.patch",
+]
+packages = [
+  "{uefi}",
+  "{uefi}/Platforms/Amazon",
+  "{uefi}/Silicon/MediaTek",
+  "{uefi}/Silicon/Silicium",
+  "{tree}/package",
+  "{tree}/drivers/DarwinBoot",
+  "{edk2}",
+  "{uefi}/Common/Mu",
+  "{uefi}/Common/Mu_OEM_Sample",
+]
+
+[firmware.defines]
+ENABLE_SECUREBOOT = "0"
+DEVICE_MODEL = "onyx"
+MEMORY_PROTECTION = "TRUE"
+SHIP_MODE = "FALSE"
+BUILDID_STRING = "onyx-unixnu"

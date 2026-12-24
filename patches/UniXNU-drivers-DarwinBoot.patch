@@ -1,0 +1,13 @@
+diff --git a/DarwinBootPkg/Driver/BootVideo.h b/DarwinBootPkg/Driver/BootVideo.h
+index 2bbb634..d1bf749 100644
+--- a/DarwinBootPkg/Driver/BootVideo.h
++++ b/DarwinBootPkg/Driver/BootVideo.h
+@@ -28,7 +28,7 @@ DarwinBootVideoFromGop (CONST EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, UINT64 Video[6]
+       (Gop->Mode->FrameBufferSize < Bytes) ||
+       (Gop->Mode->FrameBufferBase > MAX_UINT64 - Gop->Mode->FrameBufferSize)) { return EFI_COMPROMISED_DATA; }
+   Video[0] = Gop->Mode->FrameBufferBase;
+-  Video[1] = 1;
++  Video[1] = 1;  /* kPEGraphicsMode: required by NativeLegacyDisplay (primary = video.v_display == 1) */
+   Video[2] = RowBytes;
+   Video[3] = Info->HorizontalResolution;
+   Video[4] = Info->VerticalResolution;

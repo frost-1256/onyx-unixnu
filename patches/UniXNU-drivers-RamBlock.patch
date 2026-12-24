@@ -1,0 +1,23 @@
+diff --git a/PersistOverlay.h b/PersistOverlay.h
+index 8f6126a..0d0a328 100644
+--- a/PersistOverlay.h
++++ b/PersistOverlay.h
+@@ -186,10 +186,14 @@ struct Overlay {
+     if (!dirty || !dirtyBlocks) return true;
+     const uint64_t bb = bitmapBlocks (pages);
+     uint64_t written = 0;
+-    for (uint64_t b = 0; b < bb; ++b) {
+-      if (!dirty[b]) continue;
+-      if (!ops.write (1 + b, 1, bitmap + b * kBlock)) return false;
+-      ++written;
++    for (uint64_t b = 0; b < bb;) {
++      if (!dirty[b]) { ++b; continue; }
++      uint64_t runEnd = b + 1;
++      while (runEnd < bb && dirty[runEnd]) ++runEnd;
++      const uint32_t runLen = static_cast<uint32_t> (runEnd - b);
++      if (!ops.write (1 + b, runLen, bitmap + b * kBlock)) return false;
++      written += runLen;
++      b = runEnd;
+     }
+     if (!ops.sync ()) return false;
+     memset (dirty, 0, bb);

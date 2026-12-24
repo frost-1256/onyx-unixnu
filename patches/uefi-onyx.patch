@@ -1,0 +1,181 @@
+diff --git a/BootShim/BootShim.S b/BootShim/BootShim.S
+index 26eaf71..8d98fa2 100644
+--- a/BootShim/BootShim.S
++++ b/BootShim/BootShim.S
+@@ -2,7 +2,7 @@ _Head:
+   adr   x1, _Payload    /* Set _Entry address */
+   b     _Start          /* Jump to the real code */
+ 
+-.equ STAGE_ADDR, FD_BASE + FD_SIZE + 0x70000
++.equ STAGE_ADDR, FD_BASE + FD_SIZE + 0x500000
+ 
+ #if REQUIRES_KERNEL_HEADER == 1
+ _StackBase:
+diff --git a/Mu_Basecore b/Mu_Basecore
+--- a/Mu_Basecore
++++ b/Mu_Basecore
+@@ -1 +1 @@
+-Subproject commit cfb93724a06ff86ff5ba971413368a7809ee42a5
++Subproject commit cfb93724a06ff86ff5ba971413368a7809ee42a5-dirty
+diff --git a/Silicon/MediaTek/MediaTekPkg/Drivers/GpioDxe/GpioDxe.c b/Silicon/MediaTek/MediaTekPkg/Drivers/GpioDxe/GpioDxe.c
+index 102cf94..0063098 100644
+--- a/Silicon/MediaTek/MediaTekPkg/Drivers/GpioDxe/GpioDxe.c
++++ b/Silicon/MediaTek/MediaTekPkg/Drivers/GpioDxe/GpioDxe.c
+@@ -9,8 +9,24 @@
+ 
+ #define PIN_OFFSET(pin) (((pin) / 32) * 0x10)
+ 
+-#define PIN_MODE_OFFSET(pin) (((pin) / 8) * 0x10)
+-#define PIN_MODE_BIT(pin) (((pin) % 8) * 4)
++STATIC
++UINT32
++PinModeOffset (
++  IN UINT32 Pin)
++{
++  UINT32 PinsPerReg = gPlatformInfo.ModePinsPerReg ? gPlatformInfo.ModePinsPerReg : 8;
++  return (Pin / PinsPerReg) * 0x10;
++}
++
++STATIC
++UINT32
++PinModeBit (
++  IN UINT32 Pin)
++{
++  UINT32 PinsPerReg = gPlatformInfo.ModePinsPerReg ? gPlatformInfo.ModePinsPerReg : 8;
++  UINT32 BitsPerPin = gPlatformInfo.ModeBitsPerPin ? gPlatformInfo.ModeBitsPerPin : 4;
++  return (Pin % PinsPerReg) * BitsPerPin;
++}
+ 
+ STATIC EFI_MEMORY_REGION_DESCRIPTOR mPinctrlRegion;
+ 
+@@ -111,12 +127,13 @@ GpioSetMode(
+   IN UINT32 Mode)
+ {
+   UINT32 SetValue, ResetValue, Offset;
+-  UINT32 ModeBits = (Mode << PIN_MODE_BIT (Pin));
++  UINT32 ModeBit  = PinModeBit (Pin);
++  UINT32 ModeBits = (Mode & 0x7U) << ModeBit;
+ 
+   if (Pin > gPlatformInfo.MaxPin)
+     return EFI_INVALID_PARAMETER;
+ 
+-  Offset = gPlatformInfo.ModeOffset + PIN_MODE_OFFSET (Pin);
++  Offset = gPlatformInfo.ModeOffset + PinModeOffset (Pin);
+ 
+   // Read current Mode
+   SetValue = GpioRead (Offset + gPlatformInfo.SetOffset);
+@@ -124,7 +141,7 @@ GpioSetMode(
+ 
+   // Set new Mode
+   SetValue |= ModeBits;
+-  ResetValue |= (~ModeBits) & (0x7 << PIN_MODE_BIT (Pin));
++  ResetValue |= (~ModeBits) & (0x7U << ModeBit);
+ 
+   // Write new Mode
+   GpioWrite (Offset + gPlatformInfo.SetOffset, SetValue);
+diff --git a/Silicon/MediaTek/MediaTekPkg/Drivers/MsdcDxe/MsdcDxe.c b/Silicon/MediaTek/MediaTekPkg/Drivers/MsdcDxe/MsdcDxe.c
+index 783b985..2ba20c5 100644
+--- a/Silicon/MediaTek/MediaTekPkg/Drivers/MsdcDxe/MsdcDxe.c
++++ b/Silicon/MediaTek/MediaTekPkg/Drivers/MsdcDxe/MsdcDxe.c
+@@ -1176,6 +1176,50 @@ EMMCSwitch (
+   return Status;
+ }
+ 
++EFI_STATUS
++SdCardSetBusWidth (
++  EFI_SD_MMC_PASS_THRU_PROTOCOL *PassThru,
++  UINT16                         Rca,
++  UINT32                         Width)
++{
++  EFI_SD_MMC_COMMAND_BLOCK SdMmcCmdBlk;
++  EFI_SD_MMC_STATUS_BLOCK SdMmcStatusBlk;
++  EFI_SD_MMC_PASS_THRU_COMMAND_PACKET Packet;
++  EFI_STATUS Status;
++
++  ZeroMem (&SdMmcCmdBlk, sizeof (SdMmcCmdBlk));
++  ZeroMem (&SdMmcStatusBlk, sizeof (SdMmcStatusBlk));
++  ZeroMem (&Packet, sizeof (Packet));
++
++  Packet.SdMmcCmdBlk    = &SdMmcCmdBlk;
++  Packet.SdMmcStatusBlk = &SdMmcStatusBlk;
++
++  SdMmcCmdBlk.CommandIndex    = SD_APP_CMD;
++  SdMmcCmdBlk.CommandType     = SdMmcCommandTypeAc;
++  SdMmcCmdBlk.ResponseType    = SdMmcResponseTypeR1;
++  SdMmcCmdBlk.CommandArgument = (UINT32)Rca << 16;
++
++  Status = MsdcPassThru (PassThru, 0, &Packet, NULL);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  ZeroMem (&SdMmcCmdBlk, sizeof (SdMmcCmdBlk));
++  ZeroMem (&SdMmcStatusBlk, sizeof (SdMmcStatusBlk));
++  ZeroMem (&Packet, sizeof (Packet));
++
++  Packet.SdMmcCmdBlk    = &SdMmcCmdBlk;
++  Packet.SdMmcStatusBlk = &SdMmcStatusBlk;
++
++  // ACMD6 (SET_BUS_WIDTH): argument 2 = 4-bit, 0 = 1-bit.
++  SdMmcCmdBlk.CommandIndex    = 6;
++  SdMmcCmdBlk.CommandType     = SdMmcCommandTypeAc;
++  SdMmcCmdBlk.ResponseType    = SdMmcResponseTypeR1;
++  SdMmcCmdBlk.CommandArgument = (Width == 4) ? 2 : 0;
++
++  return MsdcPassThru (PassThru, 0, &Packet, NULL);
++}
++
+ EFI_STATUS
+ CardSetBusMode (
+   MSDC_PRIVATE_DATA *Private,
+@@ -1197,7 +1241,23 @@ CardSetBusMode (
+ 
+   if (Private->SdInfo.CardType == SdCard)
+   {
++    BOOLEAN FourBit = FALSE;
++    Status = SdCardSetBusWidth(PassThru, Rca, 4);
++    if (!EFI_ERROR(Status)) {
++      MsdcSetBusWidth(Private, 4);
++      FourBit = TRUE;
++    } else {
++      DEBUG ((DEBUG_ERROR, "MsdcDxe: SdCardSetBusWidth(4) failed with status %r\n", Status));
++    }
++
+     Status = SdCardSwitch(PassThru, 1, 0xF, 0xF, 0xF, TRUE, SwitchResp);
++    if (EFI_ERROR(Status) && FourBit)
++    {
++      DEBUG ((DEBUG_ERROR, "MsdcDxe: SdCardSwitch failed in 4-bit (%r), falling back to 1-bit\n", Status));
++      (VOID)SdCardSetBusWidth(PassThru, Rca, 1);
++      MsdcSetBusWidth(Private, 1);
++      Status = SdCardSwitch(PassThru, 1, 0xF, 0xF, 0xF, TRUE, SwitchResp);
++    }
+     if (EFI_ERROR(Status))
+     {
+       DEBUG ((DEBUG_ERROR, "MsdcDxe: SdCardSwitch failed with status %r\n", Status));
+diff --git a/Silicon/MediaTek/MediaTekPkg/Include/Library/GpioImplLib.h b/Silicon/MediaTek/MediaTekPkg/Include/Library/GpioImplLib.h
+index bdc38b9..7da3a7a 100644
+--- a/Silicon/MediaTek/MediaTekPkg/Include/Library/GpioImplLib.h
++++ b/Silicon/MediaTek/MediaTekPkg/Include/Library/GpioImplLib.h
+@@ -9,6 +9,8 @@ typedef struct {
+   UINT32 DataInOffset;
+   UINT32 ModeOffset;
+   UINT32 MaxPin;
++  UINT32 ModePinsPerReg;
++  UINT32 ModeBitsPerPin;
+ } MTK_GPIO_PLATFORM_INFO;
+ 
+ extern MTK_GPIO_PLATFORM_INFO gPlatformInfo;
+diff --git a/Silicon/MediaTek/MediaTekPkg/MediaTekPkg.dsc.inc b/Silicon/MediaTek/MediaTekPkg/MediaTekPkg.dsc.inc
+index bebc055..168cd4b 100644
+--- a/Silicon/MediaTek/MediaTekPkg/MediaTekPkg.dsc.inc
++++ b/Silicon/MediaTek/MediaTekPkg/MediaTekPkg.dsc.inc
+@@ -33,5 +33,9 @@
+   MediaTekPkg/Drivers/GpioDxe/GpioDxe.inf
+   MediaTekPkg/Drivers/ClockDxe/ClockDxe.inf
+   MediaTekPkg/Drivers/PmicWrapperDxe/PmicWrapperDxe.inf
++!if $(PMIC_MODEL) == MT6357
++  MediaTekPkg/Drivers/MT6357PmicDxe/MT6357PmicDxe.inf
++!else
+   MediaTekPkg/Drivers/MT6358PmicDxe/MT6358PmicDxe.inf
++!endif
+   MediaTekPkg/Drivers/MsdcDxe/MsdcDxe.inf

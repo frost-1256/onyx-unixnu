@@ -1,0 +1,73 @@
+/dts-v1/;
+/include/ "mt8168.dtsi"
+
+/ {
+	model = "Amazon Fire HD 8 (2020, onyx)";
+	compatible = "amazon,onyx", "mediatek,mt8168", "mediatek,mt8365";
+
+	chosen {
+		bootargs = "bootopt=64S3,32N2,64N2";
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x0 0x80000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		adsp_reserved: adsp@50000000 {
+			reg = <0x0 0x50000000 0x0 0x01800000>;
+			no-map;
+		};
+
+		pstore_reserved: pstore@54400000 {
+			reg = <0x0 0x54400000 0x0 0x00200000>;
+			no-map;
+		};
+
+		atf_reserved: atf@54600000 {
+			reg = <0x0 0x54600000 0x0 0x00030000>;
+			no-map;
+		};
+
+		tee_protected: tee@b4e00000 {
+			reg = <0x0 0xb4e00000 0x0 0x02a50000>;
+			no-map;
+		};
+
+		framebuffer_reserved: framebuffer@b7850000 {
+			reg = <0x0 0xb7850000 0x0 0x00bb8000>;
+			no-map;
+		};
+
+		high_secure_reserved: high-secure@b8408000 {
+			reg = <0x0 0xb8408000 0x0 0x07bf8000>;
+			no-map;
+		};
+	};
+};
+
+&i2c0 {
+	mt6370@34 {
+		compatible = "mediatek,mt6370";
+		reg = <0x34>;
+	};
+
+	mt6370_tcpc@4e {
+		compatible = "mediatek,mt6370-tcpc";
+		reg = <0x4e>;
+	};
+};
+
+&i2c1 {
+	touchscreen@5d {
+		compatible = "goodix,gt9110";
+		reg = <0x5d>;
+		touchscreen-size-x = <800>;
+		touchscreen-size-y = <1280>;
+	};
+};

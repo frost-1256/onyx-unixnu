@@ -1,0 +1,858 @@
+diff --git a/NativeEmmc.cpp b/NativeEmmc.cpp
+index 1760571..4f6794f 100644
+--- a/NativeEmmc.cpp
++++ b/NativeEmmc.cpp
+@@ -48,8 +48,15 @@ volatile uint64_t native_emmc_read_us_total = 0;
+ 
+ namespace {
+ 
++#if defined(CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD) && CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD
++// MediaTek MT8168 (amazon-onyx) MSDC1 microSD controller:
++//   MAC 0x11240000, TOP 0x11C90000, GIC SPI 24 (INTID 56, active-LOW -> MT_SYSIRQ 0x10200A80 bit 24).
++constexpr uint64_t kMsdcBase = 0x11240000ULL;
++constexpr uint64_t kMsdcTop = 0x11C90000ULL;
++#else
+ constexpr uint64_t kMsdcBase = 0x11230000ULL;
+ constexpr uint64_t kMsdcTop = 0x11CD0000ULL;
++#endif
+ constexpr uint64_t kMsdcSize = 0x1000ULL;
+ 
+ constexpr uint32_t MSDC_CFG = 0x000;
+@@ -57,6 +64,7 @@ constexpr uint32_t MSDC_PS = 0x008;
+ constexpr uint32_t MSDC_INT = 0x00c;
+ constexpr uint32_t MSDC_INTEN = 0x010;
+ constexpr uint32_t MSDC_FIFOCS = 0x014;
++constexpr uint32_t MSDC_TXDATA = 0x018;
+ constexpr uint32_t MSDC_RXDATA = 0x01c;
+ constexpr uint32_t SDC_CFG = 0x030;
+ constexpr uint32_t SDC_CMD = 0x034;
+@@ -99,12 +107,21 @@ constexpr uint32_t TOP_PAD_DAT_RD_RXDLY_MASK = 0x1fU << TOP_PAD_DAT_RD_RXDLY_SHI
+ constexpr uint32_t TOP_PAD_DAT_RD_RXDLY_SEL = 1U << 13;
+ constexpr uint32_t TOP_SDC_RX_ENH_EN = 1U << 15;
+ 
++#if defined(CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD) && CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD
++// MT8168 MSDC1 GIC SPI 24 (INTID 56, active-LOW -> MT_SYSIRQ word 0 bit 24 @ 0x10200A80).
++constexpr uint64_t kIntpolPageBase = 0x10200000ULL;
++constexpr uint64_t kIntpolPageBytes = 0x1000ULL;
++constexpr uint32_t kIntpolMsdc0Offset = 0xA80U;
++constexpr uint32_t kIntpolMsdc0Mask = 1U << 24;
++constexpr uint32_t kMsdc0SpiIntid = 56U;
++#else
+ // MT6768 MSDC0 GIC SPI 100 (INTID 132, active-LOW -> intpol word 3 bit 4 @ 0x0C53A65C).
+ constexpr uint64_t kIntpolPageBase = 0x0C53A000ULL;
+ constexpr uint64_t kIntpolPageBytes = 0x1000ULL;
+ constexpr uint32_t kIntpolMsdc0Offset = 0x65cU;
+ constexpr uint32_t kIntpolMsdc0Mask = 1U << 4;
+ constexpr uint32_t kMsdc0SpiIntid = 132U;
++#endif
+ 
+ constexpr uint32_t TOP_PAD_CMD_RXDLY_SHIFT = 5;
+ constexpr uint32_t TOP_PAD_CMD_RXDLY_MASK = 0x1fU << TOP_PAD_CMD_RXDLY_SHIFT;
+@@ -142,9 +159,12 @@ constexpr uint32_t MSDC_INT_ERROR = MSDC_INT_CMDTMO | MSDC_INT_CMDCRCERR |
+                                     MSDC_INT_DATTMO | MSDC_INT_DATCRCERR;
+ constexpr uint32_t MSDC_FIFOCS_CLR = 1U << 31;
+ constexpr uint32_t MSDC_FIFOCS_RX_MASK = 0xff;
++constexpr uint32_t MSDC_FIFOCS_TX_SHIFT = 16;
++constexpr uint32_t MSDC_FIFOCS_TX_MASK = 0xff;
+ constexpr uint32_t SDC_CMD_RSP_TYPE_SHIFT = 7;
+ constexpr uint32_t SDC_CMD_SINGLE_BLK = 1U << 11;
+ constexpr uint32_t SDC_CMD_MULTIPLE_BLK = 1U << 12;
++constexpr uint32_t SDC_CMD_RW = 1U << 13;
+ constexpr uint32_t SDC_CMD_STOP_CMD = 1U << 14;
+ constexpr uint32_t SDC_CMD_BLK_SIZE_SHIFT = 16;
+ constexpr uint32_t SDC_STS_BUSY = 1U << 0;
+@@ -227,7 +247,11 @@ static volatile uint32_t gEmmcActiveSpinBudget = CONFIG_XNU_DW_EMMC_PM_UI_SPIN_P
+ static volatile uint32_t gEmmcHighPrioInFlight = 0;
+ static volatile uint64_t gEmmcLastIoUs = 0;
+ static volatile bool     gEmmcClkGated = false;
++#if defined(CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD) && CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD
++static bool              gEmmcPmEnabled = false;
++#else
+ static bool              gEmmcPmEnabled = (CONFIG_XNU_DW_EMMC_PM_CLK_GATE != 0);
++#endif
+ static bool              gEmmcPmChecked = false;
+ 
+ static bool emmcPmEnabled()
+@@ -291,6 +315,10 @@ static bool gUseDma = false;
+ 
+ static void resetController(uintptr_t base)
+ {
++  write32(base, MSDC_DMA_CTRL, MSDC_DMA_CTRL_STOP);
++  for (unsigned i = 0; i < 10000U && (read32(base, MSDC_DMA_CFG) & MSDC_DMA_CFG_STS); ++i) {
++    IODelay(1);
++  }
+   write32(base, MSDC_CFG, read32(base, MSDC_CFG) | MSDC_CFG_RST);
+   for (unsigned i = 0; i < 100000U && (read32(base, MSDC_CFG) & MSDC_CFG_RST); ++i) {
+     IODelay(1);
+@@ -384,7 +412,8 @@ static bool stopTransfer(uintptr_t base)
+ {
+   uint32_t status = 0;
+   for (unsigned i = 0; i < kMaxPolls; i++) {
+-    if ((read32(base, SDC_STS) & (SDC_STS_BUSY | (SDC_STS_BUSY << 1))) == 0) {
++    // Only wait for CMDBUSY (bit 1); SDCBUSY (bit 0) remains asserted during multi-block data until CMD12.
++    if ((read32(base, SDC_STS) & (SDC_STS_BUSY << 1)) == 0) {
+       break;
+     }
+     pollPause(i);
+@@ -402,6 +431,7 @@ static bool stopTransfer(uintptr_t base)
+ 
+ // Read blocks via PIO (CMD17 for 1 block, CMD18 + CMD12 for multiple blocks),
+ // modeled on Linux drivers/mmc/host/mtk-sd.c msdc_pio_read().
++static bool waitCardReady(uintptr_t base, uint32_t *failure);
+ static bool readBlocks(uintptr_t base, uint64_t lba, uint32_t blocks, uint8_t *out, uint32_t *failure)
+ {
+   uint32_t status = 0;
+@@ -423,9 +453,15 @@ static bool readBlocks(uintptr_t base, uint64_t lba, uint32_t blocks, uint8_t *o
+     write32(base, MSDC_CFG, pioCfg | MSDC_CFG_MODE | MSDC_CFG_PIO);
+   }
+ 
++#if defined(CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD) && CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD
++  if (!waitCardReady(base, failure)) {
++    return false;
++  }
++#else
+   if (!waitNotBusy(base, failure)) {
+     return false;
+   }
++#endif
+ 
+   write32(base, SDC_BLK_NUM, blocks);
+   write32(base, SDC_ARG, static_cast<uint32_t>(lba));
+@@ -549,6 +585,152 @@ static bool readBlocks(uintptr_t base, uint64_t lba, uint32_t blocks, uint8_t *o
+   return true;
+ }
+ 
++#if defined(CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD) && CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD
++static bool waitCardReady(uintptr_t base, uint32_t *failure)
++{
++  // Fast spin up to ~1 ms before falling back to IOSleep(1) on rare long flash erases.
++  for (unsigned i = 0; i < 125U; ++i) {
++    if ((read32(base, SDC_STS) & SDC_STS_BUSY) == 0U &&
++        (read32(base, MSDC_PS) & MSDC_PS_DAT0) != 0U) {
++      return true;
++    }
++    IODelay(2);
++  }
++  for (unsigned i = 0; i < 15U; ++i) {
++    if ((read32(base, SDC_STS) & SDC_STS_BUSY) == 0U &&
++        (read32(base, MSDC_PS) & MSDC_PS_DAT0) != 0U) {
++      return true;
++    }
++    IODelay(50);
++  }
++  for (unsigned ms = 0; ms < 1000U; ++ms) {
++    if ((read32(base, SDC_STS) & SDC_STS_BUSY) == 0U &&
++        (read32(base, MSDC_PS) & MSDC_PS_DAT0) != 0U) {
++      return true;
++    }
++    IOSleep(1);
++  }
++  if (failure) {
++    *failure = 11;
++  }
++  return false;
++}
++
++static bool writeBlocks(uintptr_t base, uint64_t lba, uint32_t blocks,
++                        const uint8_t *in, uint32_t *failure, bool waitAfter = true)
++{
++  uint32_t status = 0;
++  uint32_t total = blocks * kBlockSize;
++
++  if (!blocks || !in || lba > 0xffffffffULL) {
++    *failure = 1;
++    return false;
++  }
++
++  write32(base, MSDC_INTEN, 0);
++  clearStatus(base, 0xffffffffU);
++  write32(base, MSDC_FIFOCS, MSDC_FIFOCS_CLR);
++  for (unsigned clrSpin = 0; clrSpin < 100000U && (read32(base, MSDC_FIFOCS) & MSDC_FIFOCS_CLR); ++clrSpin) {
++  }
++  uint32_t pioCfg = read32(base, MSDC_CFG);
++  if ((pioCfg & (MSDC_CFG_MODE | MSDC_CFG_PIO)) != (MSDC_CFG_MODE | MSDC_CFG_PIO)) {
++    write32(base, MSDC_CFG, pioCfg | MSDC_CFG_MODE | MSDC_CFG_PIO);
++  }
++
++  if (!waitCardReady(base, failure)) {
++    return false;
++  }
++
++  write32(base, SDC_BLK_NUM, blocks);
++  write32(base, SDC_ARG, static_cast<uint32_t>(lba));
++  uint32_t command = blocks == 1 ? 24U : 25U;
++  uint32_t transfer = blocks == 1 ? SDC_CMD_SINGLE_BLK : SDC_CMD_MULTIPLE_BLK;
++  write32(base, SDC_CMD,
++          command | (1U << SDC_CMD_RSP_TYPE_SHIFT) | transfer | SDC_CMD_RW |
++          (kBlockSize << SDC_CMD_BLK_SIZE_SHIFT));
++
++  if (!waitCommand(base, &status)) {
++    if (blocks > 1) (void)stopTransfer(base);
++    *failure = 2;
++    return false;
++  }
++  if (status & MSDC_INT_ERROR) {
++    clearStatus(base, status & (MSDC_INT_CMDRDY | MSDC_INT_ERROR));
++    if (blocks > 1) (void)stopTransfer(base);
++    *failure = 3;
++    return false;
++  }
++  clearStatus(base, MSDC_INT_CMDRDY);
++
++  if ((read32(base, SDC_RESP0) & kR1ErrorMask) != 0) {
++    if (blocks > 1) (void)stopTransfer(base);
++    *failure = 7;
++    return false;
++  }
++
++  uint32_t sent = 0;
++  unsigned idle = 0;
++  while (sent < total) {
++    uint32_t txCnt = (read32(base, MSDC_FIFOCS) >> MSDC_FIFOCS_TX_SHIFT) & MSDC_FIFOCS_TX_MASK;
++    if (txCnt <= 124U) {
++      while (txCnt <= 124U && sent + 4U <= total) {
++        uint32_t word = 0;
++        __builtin_memcpy(&word, in + sent, sizeof(word));
++        write32(base, MSDC_TXDATA, word);
++        sent += 4U;
++        txCnt += 4U;
++      }
++      idle = 0;
++      continue;
++    }
++    status = read32(base, MSDC_INT);
++    if (status & MSDC_INT_ERROR) {
++      clearStatus(base, status & (MSDC_INT_XFER_COMPL | MSDC_INT_ERROR));
++      if (blocks > 1) (void)stopTransfer(base);
++      *failure = 4;
++      return false;
++    }
++    if (++idle > kMaxPolls) {
++      if (blocks > 1) (void)stopTransfer(base);
++      *failure = 5;
++      return false;
++    }
++    pollPause(idle);
++  }
++
++  bool completed = false;
++  for (unsigned i = 0; i < kMaxPolls; ++i) {
++    status = read32(base, MSDC_INT);
++    if (status & MSDC_INT_ERROR) {
++      clearStatus(base, status & (MSDC_INT_XFER_COMPL | MSDC_INT_ERROR));
++      if (blocks > 1) (void)stopTransfer(base);
++      *failure = 4;
++      return false;
++    }
++    if (status & MSDC_INT_XFER_COMPL) {
++      clearStatus(base, MSDC_INT_XFER_COMPL);
++      completed = true;
++      break;
++    }
++    pollPause(i);
++  }
++  if (!completed) {
++    if (blocks > 1) (void)stopTransfer(base);
++    *failure = 5;
++    return false;
++  }
++  if (blocks > 1 && !stopTransfer(base)) {
++    *failure = 6;
++    return false;
++  }
++  if (waitAfter && !waitCardReady(base, failure)) {
++    return false;
++  }
++  *failure = 0;
++  return true;
++}
++#endif
++
+ static bool sendSwitch(uintptr_t base, uint8_t index, uint8_t value, uint32_t *respOut)
+ {
+   uint32_t status = 0;
+@@ -597,7 +779,7 @@ static void setControllerBusWidth(uintptr_t base, uint32_t bwCode)
+ 
+ // Upgrade eMMC bus width from UEFI's 1-bit mode to 8-bit SDR (with 4-bit and 1-bit
+ // automatic fallback verified bit-for-bit against sector kUserdataLba).
+-static uint32_t upgradeBusWidth(uintptr_t base, uint32_t *respOut)
++[[maybe_unused]] static uint32_t upgradeBusWidth(uintptr_t base, uint32_t *respOut)
+ {
+   uint32_t curCode = (read32(base, SDC_CFG) >> SDC_CFG_BUSWIDTH_SHIFT) & 3U;
+   if (curCode == 2U) {
+@@ -804,7 +986,7 @@ static bool verify4kRead(uintptr_t base, const uint8_t *refBuf)
+ // Progressive bit-verified eMMC speed upgrade:
+ //   HS400 (200 MHz 8-bit DDR, 400 MB/s) -> HS200 (200 MHz 8-bit SDR, 200 MB/s)
+ //   -> DDR52 (50 MHz 8-bit DDR, 100 MB/s) -> DDR52 (25 MHz) -> SDR50 fallback.
+-static EmmcSpeedResult upgradeEmmcSpeed(uintptr_t base, uintptr_t top)
++[[maybe_unused]] static EmmcSpeedResult upgradeEmmcSpeed(uintptr_t base, uintptr_t top)
+ {
+   EmmcSpeedResult res = { "SDR50", 0, 0, 0, 0, false };
+   static uint8_t refBuf[4096];
+@@ -1054,9 +1236,15 @@ static bool readBlocksDma(uintptr_t base, uint64_t lba, uint32_t blocks,
+   for (unsigned clrSpin = 0; clrSpin < 100000U && (read32(base, MSDC_FIFOCS) & MSDC_FIFOCS_CLR); ++clrSpin) {
+   }
+ 
++#if defined(CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD) && CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD
++  if (!waitCardReady(base, failure)) {
++    return false;
++  }
++#else
+   if (!waitNotBusy(base, failure)) {
+     return false;
+   }
++#endif
+ 
+   // Clean & invalidate CPU cache lines before device writes to DRAM.
+   flush_dcache64(dmaPhys, total, 1);
+@@ -1104,8 +1292,8 @@ static bool readBlocksDma(uintptr_t base, uint64_t lba, uint32_t blocks,
+ 
+   bool completed = false;
+   const bool useIrq = (__atomic_load_n(&gIrqReady, __ATOMIC_ACQUIRE) != 0U) &&
+-                      (gIrqLock != nullptr) && (blocks >= 32U);
+-  const uint32_t kFastSpins = 40U;
++                      (gIrqLock != nullptr) && (blocks >= 1U);
++  const uint32_t kFastSpins = 20U;
+   for (unsigned i = 0; i < kMaxPolls; ++i) {
+     status = read32(base, MSDC_INT);
+     if (status & MSDC_INT_ERROR) {
+@@ -1135,7 +1323,7 @@ static bool readBlocksDma(uintptr_t base, uint64_t lba, uint32_t blocks,
+       __asm__ volatile("dsb sy" ::: "memory");
+       if ((read32(base, MSDC_INT) & (MSDC_INT_XFER_COMPL | MSDC_INT_ERROR)) == 0U) {
+         uint64_t deltaAbs = 0;
+-        nanoseconds_to_absolutetime(UINT64_C(2000000), &deltaAbs);
++        nanoseconds_to_absolutetime(UINT64_C(25000000), &deltaAbs);
+         int waitRes = IOLockSleepDeadline(gIrqLock, &gIrqEvent,
+                                           mach_absolute_time() + deltaAbs, THREAD_UNINT);
+         if (waitRes == THREAD_AWAKENED ||
+@@ -1183,6 +1371,137 @@ static bool readBlocksDma(uintptr_t base, uint64_t lba, uint32_t blocks,
+   return true;
+ }
+ 
++#if defined(CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD) && CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD
++static bool writeBlocksDma(uintptr_t base, uint64_t lba, uint32_t blocks,
++                           uint8_t *dmaVirt, uint64_t dmaPhys, const uint8_t *in,
++                           uint32_t *failure, bool waitAfter = true)
++{
++  uint32_t status = 0;
++  uint32_t total = blocks * kBlockSize;
++
++  if (!blocks || !dmaVirt || !dmaPhys || !in || lba > 0xffffffffULL ||
++      dmaPhys + total > 0x100000000ULL) {
++    *failure = 1;
++    return false;
++  }
++
++  uint32_t dmaCfg = read32(base, MSDC_CFG);
++  if ((dmaCfg & (MSDC_CFG_MODE | MSDC_CFG_PIO)) != MSDC_CFG_MODE) {
++    write32(base, MSDC_CFG, (dmaCfg | MSDC_CFG_MODE) & ~MSDC_CFG_PIO);
++  }
++  write32(base, MSDC_DMA_CFG, 0);
++  write32(base, MSDC_INTEN, 0);
++  clearStatus(base, 0xffffffffU);
++  write32(base, MSDC_FIFOCS, MSDC_FIFOCS_CLR);
++  for (unsigned clrSpin = 0; clrSpin < 100000U && (read32(base, MSDC_FIFOCS) & MSDC_FIFOCS_CLR); ++clrSpin) {
++  }
++
++  if (!waitCardReady(base, failure)) {
++    return false;
++  }
++
++  memcpy(dmaVirt, in, total);
++  __asm__ volatile("dsb sy" ::: "memory");
++  flush_dcache64(dmaPhys, total, 1);
++  __asm__ volatile("dsb sy" ::: "memory");
++
++  write32(base, MSDC_DMA_SA, static_cast<uint32_t>(dmaPhys));
++  write32(base, MSDC_DMA_LEN, total);
++  write32(base, SDC_BLK_NUM, blocks);
++  write32(base, SDC_ARG, static_cast<uint32_t>(lba));
++
++  uint32_t command = blocks == 1 ? 24U : 25U;
++  uint32_t transfer = blocks == 1 ? SDC_CMD_SINGLE_BLK : SDC_CMD_MULTIPLE_BLK;
++  write32(base, SDC_CMD,
++          command | (1U << SDC_CMD_RSP_TYPE_SHIFT) | transfer | SDC_CMD_RW |
++          (kBlockSize << SDC_CMD_BLK_SIZE_SHIFT));
++
++  if (!waitCommand(base, &status)) {
++    if (blocks > 1) (void)stopTransfer(base);
++    *failure = 2;
++    return false;
++  }
++  if (status & MSDC_INT_ERROR) {
++    clearStatus(base, status & (MSDC_INT_CMDRDY | MSDC_INT_ERROR));
++    if (blocks > 1) (void)stopTransfer(base);
++    *failure = 3;
++    return false;
++  }
++  clearStatus(base, MSDC_INT_CMDRDY);
++
++  if ((read32(base, SDC_RESP0) & kR1ErrorMask) != 0) {
++    if (blocks > 1) (void)stopTransfer(base);
++    *failure = 7;
++    return false;
++  }
++
++  write32(base, MSDC_DMA_CTRL,
++          MSDC_DMA_CTRL_BRUSTSZ_64B | MSDC_DMA_CTRL_LASTBUF | MSDC_DMA_CTRL_START);
++
++  bool completed = false;
++  const bool useIrq = (__atomic_load_n(&gIrqReady, __ATOMIC_ACQUIRE) != 0U) &&
++                      (gIrqLock != nullptr) && (blocks >= 1U);
++  const uint32_t kFastSpins = 20U;
++  for (unsigned i = 0; i < kMaxPolls; ++i) {
++    status = read32(base, MSDC_INT);
++    if (status & MSDC_INT_ERROR) {
++      write32(base, MSDC_INTEN, 0U);
++      clearStatus(base, status & (MSDC_INT_XFER_COMPL | MSDC_INT_ERROR));
++      write32(base, MSDC_DMA_CTRL, MSDC_DMA_CTRL_STOP);
++      for (unsigned s = 0; s < 100000U && (read32(base, MSDC_DMA_CFG) & MSDC_DMA_CFG_STS); ++s) {
++        IODelay(1);
++      }
++      if (blocks > 1) (void)stopTransfer(base);
++      *failure = 4;
++      return false;
++    }
++    if ((status & MSDC_INT_XFER_COMPL) &&
++        (read32(base, MSDC_DMA_CFG) & MSDC_DMA_CFG_STS) == 0) {
++      write32(base, MSDC_INTEN, 0U);
++      clearStatus(base, MSDC_INT_XFER_COMPL);
++      completed = true;
++      break;
++    }
++    if (useIrq && i >= kFastSpins && (status & MSDC_INT_XFER_COMPL) == 0U) {
++      IOLockLock(gIrqLock);
++      uint32_t seqBefore = __atomic_load_n(&gIrqSeq, __ATOMIC_ACQUIRE);
++      write32(base, MSDC_INTEN, MSDC_INT_XFER_COMPL | MSDC_INT_ERROR);
++      __asm__ volatile("dsb sy" ::: "memory");
++      if ((read32(base, MSDC_INT) & (MSDC_INT_XFER_COMPL | MSDC_INT_ERROR)) == 0U) {
++        uint64_t deltaAbs = 0;
++        nanoseconds_to_absolutetime(UINT64_C(25000000), &deltaAbs);
++        (void)IOLockSleepDeadline(gIrqLock, &gIrqEvent,
++                                  mach_absolute_time() + deltaAbs, THREAD_UNINT);
++        (void)seqBefore;
++      }
++      write32(base, MSDC_INTEN, 0U);
++      IOLockUnlock(gIrqLock);
++      continue;
++    }
++    pollPause(i);
++  }
++  write32(base, MSDC_INTEN, 0U);
++  if (!completed) {
++    write32(base, MSDC_DMA_CTRL, MSDC_DMA_CTRL_STOP);
++    for (unsigned s = 0; s < 100000U && (read32(base, MSDC_DMA_CFG) & MSDC_DMA_CFG_STS); ++s) {
++      IODelay(1);
++    }
++    if (blocks > 1) (void)stopTransfer(base);
++    *failure = 5;
++    return false;
++  }
++  if (blocks > 1 && !stopTransfer(base)) {
++    *failure = 6;
++    return false;
++  }
++  if (waitAfter && !waitCardReady(base, failure)) {
++    return false;
++  }
++  *failure = 0;
++  return true;
++}
++#endif
++
+ static uint32_t le32(const uint8_t *at)
+ {
+   return uint32_t(at[0]) | (uint32_t(at[1]) << 8) | (uint32_t(at[2]) << 16) | (uint32_t(at[3]) << 24);
+@@ -1311,6 +1630,15 @@ static uint8_t *gDmaVirt = nullptr;
+ static uint64_t gDmaPhys = 0;
+ static uint32_t gDmaBlocks = 0;
+ 
++#if defined(CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD) && CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD
++static volatile uint32_t gStoreReady = 0;
++static uint64_t gStoreBaseLba = 0;
++static uint64_t gStoreMaxLba = 0;
++static uint64_t gStoreBlocks4k = 0;
++static bool gStoreOpened = false;
++static bool gUseWriteDma = true;
++#endif
++
+ } // namespace
+ 
+ class NativeEmmcBlock : public IOBlockStorageDevice {
+@@ -1547,13 +1875,13 @@ bool NativeEmmcBlock::configure(const char *name, uint64_t lba, uint64_t size)
+   if (!windowLock) {
+     return false;
+   }
+-  bounce = static_cast<uint8_t *>(IOMalloc(kTransferBytes));
+-  return bounce != nullptr;
++  // Allocate PIO bounce buffer lazily only if DMA retries ever fall back to PIO (-2 MiB wired RAM).
++  return true;
+ }
+ 
+ bool NativeEmmcBlock::start(IOService *provider)
+ {
+-  if (!bounce || !windowLock || !IOBlockStorageDevice::start(provider)) {
++  if (!windowLock || !IOBlockStorageDevice::start(provider)) {
+     return false;
+   }
+   online = true;
+@@ -1614,8 +1942,15 @@ IOReturn NativeEmmcBlock::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 bl
+     for (unsigned attempt = 0; attempt < 4; ++attempt) {
+       failure = 0;
+       if (attemptDma && attempt >= 2) {
++        // Fall back to PIO for this request only; never permanently disable DMA globally.
+         attemptDma = false;
+-        gUseDma = false;
++      }
++      if (!attemptDma && !bounce) {
++        bounce = static_cast<uint8_t *>(IOMalloc(kTransferBytes));
++        if (!bounce) {
++          failure = 8;
++          break;
++        }
+       }
+       ok = attemptDma
+                ? readBlocksDma(gControllerBase, absoluteLba + block + done, n, gDmaVirt, gDmaPhys, &failure)
+@@ -1808,18 +2143,28 @@ static bool buildPublicationPlan(const EmmcLayout *layout)
+ bool NativeEmmc::startRoot(IOService *provider)
+ {
+   write32(fBase, MSDC_CFG, read32(fBase, MSDC_CFG) | MSDC_CFG_MODE | MSDC_CFG_PIO);
++  uint32_t busWidth = 0;
++  uint32_t pioKBs = 0;
++  uint32_t dmaKBs = 0;
+   {
+     uint32_t bwBeforeBits = (read32(fBase, SDC_CFG) >> SDC_CFG_BUSWIDTH_SHIFT) & 3U;
+     uint32_t bwBefore = (bwBeforeBits == 2U) ? 8U : ((bwBeforeBits == 1U) ? 4U : 1U);
++#if defined(CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD) && CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD
++    // SD card on MT8168 MSDC1 is already initialized by U-Boot / UEFI SdDxe in 4-bit HS mode.
++    // Do not issue eMMC-only CMD6 EXT_CSD bus-width / HS200 / HS400 switches.
++    busWidth = bwBefore;
++    EmmcSpeedResult speed = { "SD-HS", 0, 0, 0, 0, false };
++#else
+     uint32_t swResp = 0;
+-    uint32_t busWidth = upgradeBusWidth(fBase, &swResp);
++    busWidth = upgradeBusWidth(fBase, &swResp);
+     EmmcSpeedResult speed = { "SDR", 0, 0, 0, 0, false };
+     if (busWidth == 8U) {
+       speed = upgradeEmmcSpeed(fBase, fTop);
+     }
++#endif
+     bool ddrOk = speed.ddr;
+ 
+-    uint32_t pioUs = 0, pioKBs = 0, pioFail = 0;
++    uint32_t pioUs = 0, pioFail = 0;
+     static uint8_t refHead[4096];
+     bool haveRef = false;
+     uint8_t *benchBuf = static_cast<uint8_t *>(IOMalloc(kTransferBytes));
+@@ -1837,7 +2182,7 @@ bool NativeEmmc::startRoot(IOService *provider)
+     }
+ 
+     // Attempt Basic DMA self-test using a <4 GiB physically contiguous bounce buffer.
+-    uint32_t dmaUs = 0, dmaKBs = 0, dmaFail = 0;
++    uint32_t dmaUs = 0, dmaFail = 0;
+     const uint32_t trySizes[2] = { kDmaMaxBytes, 65536U };
+     for (unsigned s = 0; s < 2 && !gDmaDesc; ++s) {
+       IOBufferMemoryDescriptor *desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+@@ -1961,8 +2306,75 @@ bool NativeEmmc::startRoot(IOService *provider)
+       }
+     }
+   }
++  if (native_gop_text) {
++    char sdLine[64];
++    uint32_t kbs = gUseDma ? dmaKBs : pioKBs;
++    snprintf(sdLine, sizeof(sdLine), "SD bw%u dma%u %u.%uM/s IQ%u",
++             busWidth, gUseDma ? 1U : 0U, kbs / 1000U, (kbs % 1000U) / 100U,
++             __atomic_load_n(&gIrqReady, __ATOMIC_ACQUIRE));
++    native_gop_text(12, sdLine);
++  }
+   gWindowCount = layout->windows;
+   gPendingProvider = this;
++#if defined(CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD) && CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD
++  {
++    // Carve persistent Data store strictly AFTER the SHNGROOT image on microSD (MSDC1)
++    // and strictly BEFORE backup GPT, using LBA 1 Primary GPT LastUsableLBA.
++    uint64_t rootEndLba = kUserdataLba + ((layout->imageBytes + 511ULL) / 512ULL);
++    uint64_t storeBase = (rootEndLba + 16383ULL) & ~16383ULL; // 8 MiB aligned
++    uint8_t gptSec[512] = {};
++    uint32_t gptFail = 0;
++    if (readBlocks(fBase, 1ULL, 1U, gptSec, &gptFail) && memcmp(gptSec, "EFI PART", 8) == 0) {
++      uint64_t lastUsable = le64(gptSec + 48);
++      uint64_t partLba = le64(gptSec + 72);
++      uint32_t numParts = le32(gptSec + 80);
++      uint32_t entrySize = le32(gptSec + 84);
++      if (numParts > 128U) numParts = 128U;
++      if (entrySize >= 128U && entrySize <= 512U && numParts > 0U && partLba >= 2ULL) {
++        uint32_t tableBytes = numParts * entrySize;
++        uint32_t tableSectors = (tableBytes + 511U) / 512U;
++        uint8_t *parts = static_cast<uint8_t *>(IOMalloc(tableSectors * 512U));
++        if (parts) {
++          uint32_t pFail = 0;
++          if (readBlocks(fBase, partLba, tableSectors, parts, &pFail)) {
++            uint64_t maxEndLba = rootEndLba ? (rootEndLba - 1ULL) : 0ULL;
++            for (uint32_t i = 0; i < numParts; ++i) {
++              const uint8_t *e = parts + i * entrySize;
++              bool empty = true;
++              for (unsigned k = 0; k < 16U; ++k) {
++                if (e[k] != 0U) { empty = false; break; }
++              }
++              if (empty) continue;
++              uint64_t startLba = le64(e + 32);
++              uint64_t endLba = le64(e + 40);
++              // Ignore the ios_root container partition that holds SHNGROOT (spans to lastUsable);
++              // only avoid OTHER partitions that follow SHNGROOT.
++              if (startLba <= kUserdataLba && endLba >= (rootEndLba ? (rootEndLba - 1ULL) : 0ULL)) {
++                continue;
++              }
++              if (endLba > maxEndLba && endLba <= lastUsable) {
++                maxEndLba = endLba;
++              }
++            }
++            uint64_t afterParts = (maxEndLba + 1ULL + 16383ULL) & ~16383ULL;
++            if (afterParts > storeBase) {
++              storeBase = afterParts;
++            }
++          }
++          IOFree(parts, tableSectors * 512U);
++        }
++      }
++      if (lastUsable > storeBase + 4096ULL) {
++        gStoreBaseLba = storeBase;
++        gStoreMaxLba = lastUsable - 2048ULL;
++        __atomic_store_n(&gStoreReady, 1U, __ATOMIC_RELEASE);
++        IOLog("NativeEmmc: SD persist window LBA %llu..%llu (%llu MiB avail)\n",
++              (unsigned long long)gStoreBaseLba, (unsigned long long)gStoreMaxLba,
++              (unsigned long long)((gStoreMaxLba - gStoreBaseLba) >> 11));
++      }
++    }
++  }
++#endif
+   for (unsigned index = 0; index < layout->windows; ++index) {
+     NativeEmmcBlock *device = OSTypeAlloc(NativeEmmcBlock);
+     uint64_t lba = kUserdataLba + layout->window[index].offset / 512;
+@@ -2071,4 +2483,223 @@ bool NativeEmmc::start(IOService *provider)
+ void NativeEmmc::stop(IOService *provider)
+ {
+   IOService::stop(provider);
+-}
+\ No newline at end of file
++}
++
++#if defined(CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD) && CONFIG_XNU_DW_NATIVEEMMC_MT8168_SD
++// Persistent Data volume store backend for NativeRamBlock on MT8168 microSD (MSDC1).
++// Strong symbols override weak stubs in OnyxStubs.c; NEVER touches internal eMMC (mmc0).
++static bool sdStoreEnabled(void)
++{
++  unsigned v = 1U;
++  (void)PE_parse_boot_argn("onyx-sd-data", &v, sizeof(v));
++  return v != 0U;
++}
++
++static bool sdStoreIo(bool write, uint64_t block4k, uint32_t count4k, void *buf, bool waitAfter = true)
++{
++  if (!gStoreOpened || !gControllerBase || !gControllerLock || !buf || count4k == 0U ||
++      block4k > gStoreBlocks4k || count4k > gStoreBlocks4k - block4k) {
++    return false;
++  }
++  uint8_t *bytes = static_cast<uint8_t *>(buf);
++  uint64_t curLba = gStoreBaseLba + block4k * 8ULL;
++  uint32_t remSectors = count4k * 8U;
++  while (remSectors > 0U) {
++    const bool useDma = gUseDma && gDmaVirt && gDmaPhys && gDmaBlocks > 0U && (!write || gUseWriteDma);
++    uint32_t maxChunk = useDma ? gDmaBlocks : 128U;
++    uint32_t chunk = remSectors > maxChunk ? maxChunk : remSectors;
++    bool ok = false;
++    IOLockLock(gControllerLock);
++    emmcEnsureClockOn(gControllerBase);
++    bool attemptDma = useDma;
++    const bool chunkWait = waitAfter || (remSectors > chunk);
++    for (unsigned attempt = 0; attempt < 4U; ++attempt) {
++      uint32_t fail = 0;
++      if (attemptDma && attempt >= 2U) {
++        attemptDma = false;
++        if (write) gUseWriteDma = false;
++      }
++      if (write) {
++        ok = attemptDma
++                 ? writeBlocksDma(gControllerBase, curLba, chunk, gDmaVirt, gDmaPhys, bytes, &fail, chunkWait)
++                 : writeBlocks(gControllerBase, curLba, chunk, bytes, &fail, chunkWait);
++      } else {
++        if (attemptDma) {
++          ok = readBlocksDma(gControllerBase, curLba, chunk, gDmaVirt, gDmaPhys, &fail);
++          if (ok) memcpy(bytes, gDmaVirt, static_cast<size_t>(chunk) * kBlockSize);
++        } else {
++          ok = readBlocks(gControllerBase, curLba, chunk, bytes, &fail);
++        }
++      }
++      if (ok) break;
++      (void)stopTransfer(gControllerBase);
++      resetController(gControllerBase);
++      IODelay(1000 * (attempt + 1));
++    }
++    __atomic_store_n(&gEmmcLastIoUs, emmcNowUs(), __ATOMIC_RELAXED);
++    IOLockUnlock(gControllerLock);
++    if (!ok) {
++      __atomic_fetch_add(&native_emmc_block_failures, 1, __ATOMIC_RELAXED);
++      return false;
++    }
++    bytes += static_cast<size_t>(chunk) * kBlockSize;
++    curLba += chunk;
++    remSectors -= chunk;
++  }
++  return true;
++}
++
++extern "C" unsigned native_ufs_store_mode(void)
++{
++  return sdStoreEnabled() ? 2U : 0U;
++}
++
++extern "C" int native_ufs_store_open(uint64_t blocks4k, uint64_t *firstLba, const char **why)
++{
++  if (!sdStoreEnabled()) {
++    if (why) *why = "disabled by onyx-sd-data=0";
++    return 0;
++  }
++  for (unsigned i = 0; i < 500U && !__atomic_load_n(&gStoreReady, __ATOMIC_ACQUIRE); ++i) {
++    IOSleep(10);
++  }
++  if (!__atomic_load_n(&gStoreReady, __ATOMIC_ACQUIRE) || !gControllerBase || !gControllerLock) {
++    if (why) *why = "SD store window not ready";
++    return 0;
++  }
++  const uint64_t needSectors = blocks4k * 8ULL;
++  if (blocks4k == 0ULL || gStoreMaxLba <= gStoreBaseLba ||
++      needSectors > (gStoreMaxLba - gStoreBaseLba)) {
++    if (why) *why = "SD card too small for Data store";
++    return 0;
++  }
++  // Fast path: if an existing SHNGDATA overlay header is already present, skip the write self-test.
++  uint8_t *tx = static_cast<uint8_t *>(IOMalloc(4096));
++  uint8_t *rx = static_cast<uint8_t *>(IOMalloc(4096));
++  if (!tx || !rx) {
++    if (tx) IOFree(tx, 4096);
++    if (rx) IOFree(rx, 4096);
++    if (why) *why = "OOM in SD self-test";
++    return 0;
++  }
++  bool alreadyFormatted = false;
++  IOLockLock(gControllerLock);
++  emmcEnsureClockOn(gControllerBase);
++  {
++    uint32_t hf = 0;
++    if (readBlocks(gControllerBase, gStoreBaseLba, 1U, rx, &hf) &&
++        memcmp(rx, "SHNGDATA", 8) == 0) {
++      alreadyFormatted = true;
++      gUseWriteDma = (gUseDma && gDmaVirt && gDmaPhys && gDmaBlocks >= 8U);
++    }
++  }
++  bool verified = alreadyFormatted;
++  uint32_t wf = 0, rf = 0;
++  if (!alreadyFormatted) {
++    for (unsigned i = 0; i < 4096U; ++i) {
++      tx[i] = static_cast<uint8_t>((i * 37U + 0x5AU) & 0xFFU);
++    }
++    const uint64_t testLba = gStoreMaxLba + 16ULL;
++    // Save existing contents of testLba so the first-boot self-test is non-destructive.
++    uint8_t *saved = static_cast<uint8_t *>(IOMalloc(4096));
++    uint32_t sf = 0;
++    bool haveSaved = saved && readBlocks(gControllerBase, testLba, 8U, saved, &sf);
++    if (gUseDma && gDmaVirt && gDmaPhys && gDmaBlocks >= 8U) {
++      if (writeBlocksDma(gControllerBase, testLba, 8U, gDmaVirt, gDmaPhys, tx, &wf) &&
++          readBlocksDma(gControllerBase, testLba, 8U, gDmaVirt, gDmaPhys, &rf) &&
++          memcmp(tx, gDmaVirt, 4096) == 0) {
++        gUseWriteDma = true;
++        verified = true;
++      } else {
++        resetController(gControllerBase);
++        gUseWriteDma = false;
++      }
++    }
++    if (!verified) {
++      memset(rx, 0, 4096);
++      if (writeBlocks(gControllerBase, testLba, 8U, tx, &wf) &&
++          readBlocks(gControllerBase, testLba, 8U, rx, &rf) &&
++          memcmp(tx, rx, 4096) == 0) {
++        gUseWriteDma = false;
++        verified = true;
++      }
++    }
++    if (haveSaved) {
++      uint32_t restoreFail = 0;
++      if (gUseWriteDma && gDmaVirt && gDmaPhys && gDmaBlocks >= 8U) {
++        (void)writeBlocksDma(gControllerBase, testLba, 8U, gDmaVirt, gDmaPhys, saved, &restoreFail);
++      } else {
++        (void)writeBlocks(gControllerBase, testLba, 8U, saved, &restoreFail);
++      }
++    }
++    if (saved) IOFree(saved, 4096);
++  }
++  __atomic_store_n(&gEmmcLastIoUs, emmcNowUs(), __ATOMIC_RELAXED);
++  IOLockUnlock(gControllerLock);
++  IOFree(tx, 4096);
++  IOFree(rx, 4096);
++  if (!verified) {
++    if (why) *why = "SD write/readback self-test failed";
++    IOLog("NativeEmmc: SD persist self-test FAILED wf=%u rf=%u\n", wf, rf);
++    return 0;
++  }
++  gStoreBlocks4k = blocks4k;
++  gStoreOpened = true;
++  if (firstLba) *firstLba = gStoreBaseLba;
++  if (why) *why = "";
++  IOLog("NativeEmmc: SD persist OPEN LBA=%llu blocks4k=%llu wrDma=%u\n",
++        (unsigned long long)gStoreBaseLba, (unsigned long long)blocks4k,
++        gUseWriteDma ? 1U : 0U);
++  return 1;
++}
++
++extern "C" int native_ufs_store_read(uint64_t block4k, uint32_t count4k, void *dst)
++{
++  return sdStoreIo(false, block4k, count4k, dst) ? 1 : 0;
++}
++
++struct NativeUfsStoreRun {
++  uint64_t rel;
++  uint32_t blocks;
++  void *dst;
++};
++
++extern "C" int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count)
++{
++  if (!runs || count == 0U) return 0;
++  for (uint32_t k = 0; k < count; ++k) {
++    if (!sdStoreIo(false, runs[k].rel, runs[k].blocks, runs[k].dst)) {
++      return 0;
++    }
++  }
++  return 1;
++}
++
++extern "C" int native_ufs_store_write(uint64_t block4k, uint32_t count4k, const void *src)
++{
++  return sdStoreIo(true, block4k, count4k, const_cast<void *>(src)) ? 1 : 0;
++}
++
++extern "C" int native_ufs_store_write_cached(uint64_t block4k, uint32_t count4k, const void *src)
++{
++  // Skip post-write waitCardReady(): next command's entry waitCardReady() and sync() serialize safely.
++  return sdStoreIo(true, block4k, count4k, const_cast<void *>(src), /*waitAfter=*/false) ? 1 : 0;
++}
++
++extern "C" int native_ufs_store_sync(void)
++{
++  if (!gStoreOpened || !gControllerBase || !gControllerLock) return 0;
++  IOLockLock(gControllerLock);
++  emmcEnsureClockOn(gControllerBase);
++  uint32_t fail = 0;
++  bool ok = waitCardReady(gControllerBase, &fail);
++  __atomic_store_n(&gEmmcLastIoUs, emmcNowUs(), __ATOMIC_RELAXED);
++  IOLockUnlock(gControllerLock);
++  return ok ? 1 : 0;
++}
++
++extern "C" unsigned native_ufs_store_gpt_check(void)
++{
++  return __atomic_load_n(&gStoreReady, __ATOMIC_ACQUIRE) ? 1U : 0U;
++}
++#endif
+\ No newline at end of file

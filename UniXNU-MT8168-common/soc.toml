@@ -1,0 +1,8 @@
+schema_version = 2
+
+[soc]
+name = "mt8168"
+description = "MediaTek MT8168 / MT8365 (4x Cortex-A53, Mali-G52 MC1, MT6357)"
+
+[components]
+include = ["ArmCpu", "ArmDTPlatform", "MaliG52"]

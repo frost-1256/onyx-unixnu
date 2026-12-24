@@ -1,0 +1,28 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = MT6357PmicDxe
+  FILE_GUID                      = 7C1A6D84-3F45-4A88-9F11-635700008168
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = InitPmic
+
+[Sources]
+  MT6357PmicDxe.c
+
+[Packages]
+  ArmPkg/ArmPkg.dec
+  MdePkg/MdePkg.dec
+  SiliciumPkg/SiliciumPkg.dec
+  MediaTekPkg/MediaTekPkg.dec
+
+[LibraryClasses]
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  DebugLib
+
+[Protocols]
+  gMediaTekPmicWrapperProtocolGuid
+  gMediaTekPmicProtocolGuid
+
+[Depex]
+  gMediaTekPmicWrapperProtocolGuid

@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Shared MediaTek MT8168 / MT8365 SoC device tree for UniXNU.
+// Verified against amazon-onyx TRM (docs/HARDWARE_SPEC.md).
+
+/ {
+	interrupt-parent = <&sysirq>;
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x0>;
+			enable-method = "psci";
+			clock-frequency = <2000000000>;
+		};
+
+		cpu1: cpu@1 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x1>;
+			enable-method = "psci";
+			clock-frequency = <2000000000>;
+		};
+
+		cpu2: cpu@2 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x2>;
+			enable-method = "psci";
+			clock-frequency = <2000000000>;
+		};
+
+		cpu3: cpu@3 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a53";
+			reg = <0x3>;
+			enable-method = "psci";
+			clock-frequency = <2000000000>;
+		};
+	};
+
+	psci {
+		compatible = "arm,psci-1.0", "arm,psci-0.2";
+		method = "smc";
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		interrupt-parent = <&gic>;
+		interrupts = <1 13 0x8>,
+			     <1 14 0x8>,
+			     <1 11 0x8>,
+			     <1 10 0x8>;
+		clock-frequency = <13000000>;
+	};
+
+	gic: interrupt-controller@c000000 {
+		compatible = "arm,gic-v3";
+		#interrupt-cells = <3>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		#redistributor-regions = <1>;
+		interrupt-controller;
+		reg = <0x0 0x0c000000 0x0 0x10000>,
+		      <0x0 0x0c080000 0x0 0x80000>;
+		interrupts = <1 9 0x4>;
+	};
+
+	sysirq: intpol-controller@10200a80 {
+		compatible = "mediatek,mt8365-sysirq", "mediatek,mt6577-sysirq";
+		interrupt-controller;
+		#interrupt-cells = <3>;
+		interrupt-parent = <&gic>;
+		reg = <0x0 0x10200a80 0x0 0x20>;
+	};
+
+	topckgen: syscon@10000000 {
+		compatible = "mediatek,mt8365-topckgen", "syscon";
+		reg = <0x0 0x10000000 0x0 0x1000>;
+		#clock-cells = <1>;
+	};
+
+	infracfg: syscon@10001000 {
+		compatible = "mediatek,mt8365-infracfg", "syscon";
+		reg = <0x0 0x10001000 0x0 0x1000>;
+		#clock-cells = <1>;
+	};
+
+	pinctrl: pinctrl@10005000 {
+		compatible = "mediatek,mt8365-pinctrl";
+		reg = <0x0 0x10005000 0x0 0x1000>;
+		gpio-controller;
+		#gpio-cells = <2>;
+	};
+
+	scpsys: syscon@10006000 {
+		compatible = "mediatek,mt8365-scpsys", "syscon";
+		reg = <0x0 0x10006000 0x0 0x1000>;
+		#power-domain-cells = <1>;
+	};
+
+	watchdog: watchdog@10007000 {
+		compatible = "mediatek,mt8365-wdt", "mediatek,mt6589-wdt";
+		reg = <0x0 0x10007000 0x0 0x1000>;
+	};
+
+	apmixedsys: syscon@1000c000 {
+		compatible = "mediatek,mt8365-apmixedsys", "syscon";
+		reg = <0x0 0x1000c000 0x0 0x1000>;
+		#clock-cells = <1>;
+	};
+
+	pwrap: pwrap@1000d000 {
+		compatible = "mediatek,mt8365-pwrap";
+		reg = <0x0 0x1000d000 0x0 0x1000>;
+		reg-names = "pwrap";
+		interrupts = <0 156 0x4>;
+
+		pmic: mt6357 {
+			compatible = "mediatek,mt6357";
+		};
+	};
+
+	keypad: keypad@10010000 {
+		compatible = "mediatek,mt8365-keypad", "mediatek,mt6779-keypad";
+		reg = <0x0 0x10010000 0x0 0x1000>;
+		interrupts = <0 112 0x1>;
+	};
+
+	uart0: serial@11002000 {
+		compatible = "mediatek,mt8365-uart", "mediatek,mt6577-uart";
+		reg = <0x0 0x11002000 0x0 0x1000>;
+		interrupts = <0 81 0x8>;
+		clock-frequency = <26000000>;
+	};
+
+	i2c0: i2c@11007000 {
+		compatible = "mediatek,mt8365-i2c";
+		reg = <0x0 0x11007000 0x0 0x1000>,
+		      <0x0 0x11000180 0x0 0x80>;
+		interrupts = <0 76 0x8>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+	};
+
+	i2c1: i2c@11008000 {
+		compatible = "mediatek,mt8365-i2c";
+		reg = <0x0 0x11008000 0x0 0x1000>,
+		      <0x0 0x11000200 0x0 0x80>;
+		interrupts = <0 77 0x8>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+	};
+
+	mmc0: mmc@11230000 {
+		compatible = "mediatek,mt8365-mmc", "mediatek,mt8183-mmc";
+		reg = <0x0 0x11230000 0x0 0x10000>,
+		      <0x0 0x11cd0000 0x0 0x1000>;
+		interrupts = <0 23 0x8>;
+	};
+
+	mmc1: mmc@11240000 {
+		compatible = "mediatek,mt8365-mmc", "mediatek,mt8183-mmc";
+		reg = <0x0 0x11240000 0x0 0x10000>,
+		      <0x0 0x11c90000 0x0 0x1000>;
+		interrupts = <0 24 0x8>;
+	};
+
+	mfgcfg: syscon@13000000 {
+		compatible = "mediatek,mt8365-mfgcfg", "syscon";
+		reg = <0x0 0x13000000 0x0 0x1000>;
+		#clock-cells = <1>;
+	};
+
+	mali: gpu@13040000 {
+		compatible = "mediatek,mali", "mediatek,mt8365-mali", "arm,mali-bifrost";
+		reg = <0x0 0x13040000 0x0 0x4000>;
+		interrupts = <0 201 0x8>,
+			     <0 202 0x8>,
+			     <0 203 0x8>;
+		interrupt-names = "GPU", "MMU", "JOB";
+	};
+
+	ovl0: ovl@1400b000 {
+		compatible = "mediatek,mt8365-disp-ovl";
+		reg = <0x0 0x1400b000 0x0 0x1000>;
+		interrupts = <0 176 0x8>;
+	};
+};
